@@ -1,11 +1,11 @@
-"""Streamlit UI for the LangGraph chatbot backend."""
+"""Streamlit UI for the LangGraph chatbot backend (with streaming)."""
 
 import uuid
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 import streamlit as st
 
-from app_chatbot_backend import as_text, chatbot
+from app_chatbot_backend import chatbot
 
 st.set_page_config(
     page_title="Agentic Chatbot",
@@ -14,48 +14,56 @@ st.set_page_config(
 )
 
 st.title("🤖 Agentic Chatbot")
-st.caption("LangGraph + Groq · conversation memory via thread_id")
+st.caption("LangGraph + Groq · streaming replies · memory via thread_id")
 
-# One thread per Streamlit session so MemorySaver keeps chat history
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = "streamlit-1"
 
-if "messages" not in st.session_state:
-    st.session_state.messages = []
+if "message_history" not in st.session_state:
+    st.session_state.message_history = []
 
-# Sidebar controls
 with st.sidebar:
     st.subheader("Session")
     st.text(f"Thread: {st.session_state.thread_id}")
     if st.button("Clear chat", use_container_width=True):
-        st.session_state.messages = []
-        # new thread so checkpointer history also resets for the UI
+        st.session_state.message_history = []
         st.session_state.thread_id = f"streamlit-{uuid.uuid4().hex[:8]}"
         st.rerun()
 
-# Render history
-for message in st.session_state.messages:
+# load conversation history
+for message in st.session_state.message_history:
     with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+        st.text(message["content"])
 
-# Chat input
-if prompt := st.chat_input("Enter a message"):
-    st.session_state.messages.append({"role": "user", "content": prompt})
+user_input = st.chat_input("Type here")
+
+if user_input:
+    st.session_state.message_history.append({"role": "user", "content": user_input})
     with st.chat_message("user"):
-        st.markdown(prompt)
+        st.text(user_input)
+
+    config = {"configurable": {"thread_id": st.session_state.thread_id}}
 
     with st.chat_message("assistant"):
-        with st.spinner("Thinking..."):
-            try:
-                config = {"configurable": {"thread_id": st.session_state.thread_id}}
-                result = chatbot.invoke(
-                    {"messages": [HumanMessage(content=prompt)]},
-                    config=config,
-                )
-                reply = as_text(result["messages"][-1])
-            except Exception as exc:  # noqa: BLE001
-                reply = f"Error: {exc}"
+        def token_stream():
+            for message_chunk, _metadata in chatbot.stream(
+                {"messages": [HumanMessage(content=user_input)]},
+                config=config,
+                stream_mode="messages",
+            ):
+                if isinstance(message_chunk, AIMessage) and message_chunk.content:
+                    content = message_chunk.content
+                    if isinstance(content, str):
+                        yield content
+                    elif isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, str):
+                                yield block
+                            elif isinstance(block, dict) and block.get("text"):
+                                yield str(block["text"])
 
-        st.markdown(reply)
+        ai_message = st.write_stream(token_stream())
 
-    st.session_state.messages.append({"role": "assistant", "content": reply})
+    st.session_state.message_history.append(
+        {"role": "assistant", "content": ai_message or ""}
+    )
